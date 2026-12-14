@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ستوديو الكرتون</title>
+<style>
+  :root { --bg:#0f1115; --card:#191c23; --line:#2a2f3a; --ink:#eef1f6; --muted:#9aa3b2; --acc:#f0b429; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; padding:16px 12px 36px; }
+  h1 { font-size:20px; margin:2px 0; }
+  .sub { color:var(--muted); font-size:13px; line-height:1.5; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:13px; margin-bottom:12px; }
+  .label { font-size:14px; font-weight:700; margin-bottom:9px; display:flex; justify-content:space-between; align-items:center; }
+  .hint { font-size:12px; color:var(--muted); font-weight:400; }
+  .chars { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
+  .char { border:2px solid var(--line); border-radius:11px; overflow:hidden; background:#11141a; cursor:pointer; }
+  .char img { width:100%; display:block; aspect-ratio:9/16; object-fit:cover; }
+  .char span { display:block; text-align:center; font-size:12px; padding:4px 0; color:var(--muted); }
+  .char.on { border-color:var(--acc); }
+  .char.on span { color:var(--acc); font-weight:700; }
+  textarea { width:100%; background:#11141a; color:var(--ink); border:1px solid var(--line); border-radius:11px; padding:11px; font-size:16px; font-family:inherit; min-height:66px; resize:vertical; }
+  .row { display:flex; gap:9px; margin-top:9px; }
+  .btn { flex:1; border:0; border-radius:11px; padding:13px; font-size:15px; font-weight:700; font-family:inherit; cursor:pointer; }
+  .btn.rec { background:#7a2b2b; color:#fff; }
+  .btn.rec.on { background:#e5484d; }
+  .btn.go { width:100%; background:var(--acc); color:#20160a; font-size:17px; padding:15px; margin-top:2px; }
+  .btn[disabled] { opacity:.5; }
+  .pick { display:inline-block; background:#11141a; border:1px solid var(--line); border-radius:10px; padding:12px 14px; font-size:14px; cursor:pointer; text-align:center; }
+  input[type=file] { display:none; }
+  .file { font-size:12px; color:var(--muted); margin-top:7px; word-break:break-all; }
+  audio, video { width:100%; margin-top:9px; border-radius:12px; background:#000; }
+  .status { font-size:14px; color:var(--acc); margin-top:10px; min-height:20px; line-height:1.5; }
+  a.dl { display:block; text-align:center; margin-top:9px; background:#1f6f4a; color:#fff; padding:13px; border-radius:11px; text-decoration:none; font-weight:700; }
+  .err { color:#ff8f8f; }
+  .bar { height:6px; background:#11141a; border-radius:4px; overflow:hidden; margin-top:8px; }
+  .bar i { display:block; height:100%; width:0; background:var(--acc); transition:width .2s; }
+</style>
+</head>
+<body>
+<h1>ستوديو الكرتون</h1>
+<div class="sub">اختار شخصية أو ارفع صورة، اكتب التعليق، سجّل صوتك، والفيديو بيتعمل على موبايلك نفسه. مفيش سيرفر ومفيش انتظار.</div>
+
+<div class="card">
+  <div class="label">1) الشخصية <span class="hint">اضغط على واحدة</span></div>
+  <div class="chars" id="chars"></div>
+  <div class="row"><label class="pick" style="flex:1">ارفع صورة من موبايلك<input type="file" id="imgFile" accept="image/*"></label></div>
+  <div class="file" id="imgName"></div>
+</div>
+
+<div class="card">
+  <div class="label">2) التعليق <span class="hint">ثابت فوق (اختياري)</span></div>
+  <textarea id="caption" placeholder="مثال: جحا والحلة اللي ولدت"></textarea>
+</div>
+
+<div class="card">
+  <div class="label">3) الصوت <span class="hint">حتى ٣٠ ثانية</span></div>
+  <div class="row">
+    <button class="btn rec" id="recBtn">● سجّل صوتك</button>
+    <label class="pick" style="flex:1">ارفع ملف صوت<input type="file" id="audioFile" accept="audio/*"></label>
+  </div>
+  <div class="file" id="audioName"></div>
+  <audio id="player" controls style="display:none"></audio>
+</div>
+
+<button class="btn go" id="go">طلّع الفيديو</button>
+<div class="status" id="status"></div>
+<div class="bar" id="barWrap" style="display:none"><i id="bar"></i></div>
+<video id="out" controls playsinline style="display:none"></video>
+<a class="dl" id="dl" style="display:none">حمّل الفيديو</a>
+
+<script src="mp4-muxer.min.js"></script>
+<script>
+const CHARS = [["goha","جحا"],["servant","الخادم"],["sheikh","الشيخ"],["rich","الغني"]];
+const OUT_W = 540, OUT_H = 960, FPS = 24, MAX_SECONDS = 30;
+let chosen = "goha", uploadedUrl = null, audioBlob = null, audioLabel = "";
+let recorder = null, chunks = [], recTimer = null, recSecs = 0;
+
+const $ = id => document.getElementById(id);
+const charsEl = $("chars");
+CHARS.forEach(([k, label]) => {
+  const d = document.createElement("div");
+  d.className = "char" + (k === chosen ? " on" : "");
+  d.dataset.k = k;
+  d.innerHTML = '<img src="char_' + k + '.jpg" alt=""><span>' + label + '</span>';
+  d.onclick = () => {
+    chosen = k; uploadedUrl = null; $("imgName").textContent = "";
+    document.querySelectorAll(".char").forEach(c => c.classList.toggle("on", c.dataset.k === k));
+  };
+  charsEl.appendChild(d);
+});
+
+$("imgFile").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  uploadedUrl = URL.createObjectURL(f);
+  $("imgName").textContent = "الصورة: " + f.name;
+  document.querySelectorAll(".char").forEach(c => c.classList.remove("on"));
+};
+
+const player = $("player");
+$("audioFile").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  audioBlob = f; audioLabel = f.name;
+  $("audioName").textContent = "الصوت: " + f.name;
+  player.src = URL.createObjectURL(f); player.style.display = "block";
+};
+
+const recBtn = $("recBtn");
+recBtn.onclick = async () => {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
+    recorder.onstop = () => {
+      clearInterval(recTimer);
+      stream.getTracks().forEach(t => t.stop());
+      audioBlob = new Blob(chunks, { type: "audio/webm" });
+      audioLabel = "تسجيل";
+      recBtn.classList.remove("on"); recBtn.textContent = "● سجّل صوتك";
+      $("audioName").textContent = "تم التسجيل (" + recSecs + " ثانية)";
+      player.src = URL.createObjectURL(audioBlob); player.style.display = "block";
+    };
+    recorder.start(); recSecs = 0;
+    recBtn.classList.add("on");
+    recBtn.textContent = "■ وقّف (0s)";
+    recTimer = setInterval(() => {
+      recSecs++; recBtn.textContent = "■ وقّف (" + recSecs + "s)";
+      if (recSecs >= MAX_SECONDS) recorder.stop();
+    }, 1000);
+  } catch (err) {
+    $("status").innerHTML = '<span class="err">الميكروفون مش متاح. اسمح للمتصفح باستخدامه أو ارفع ملف صوت.</span>';
+  }
+};
+
+function loadImage(src) {
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+}
+
+// caption pre-rendered once on its own canvas (browser shapes Arabic correctly)
+function captionCanvas(text) {
+  text = (text || "").trim();
+  if (!text) return null;
+  const c = document.createElement("canvas");
+  c.width = OUT_W; c.height = OUT_H;
+  const g = c.getContext("2d");
+  let size = Math.round(OUT_W * 0.075);
+  const maxW = OUT_W - 56;
+  let lines;
+  for (;;) {
+    g.font = "700 " + size + "px Tahoma, 'Segoe UI', sans-serif";
+    const words = text.split(/\s+/); lines = []; let cur = "";
+    for (const w of words) {
+      const t = cur ? cur + " " + w : w;
+      if (g.measureText(t).width <= maxW || !cur) cur = t; else { lines.push(cur); cur = w; }
+    }
+    if (cur) lines.push(cur);
+    if (lines.length * size * 1.4 <= OUT_H * 0.3 || size <= 14) break;
+    size -= 2;
+  }
+  const lh = Math.round(size * 1.4), pad = Math.round(size * 0.45);
+  let wMax = 0;
+  for (const l of lines) wMax = Math.max(wMax, g.measureText(l).width);
+  const bw = Math.min(wMax + pad * 2, OUT_W - 24), bh = lines.length * lh + pad * 2, top = Math.round(OUT_H * 0.045);
+  g.fillStyle = "rgba(12,12,16,0.75)";
+  const r = 14, x = (OUT_W - bw) / 2;
+  g.beginPath();
+  g.moveTo(x + r, top); g.lineTo(x + bw - r, top); g.quadraticCurveTo(x + bw, top, x + bw, top + r);
+  g.lineTo(x + bw, top + bh - r); g.quadraticCurveTo(x + bw, top + bh, x + bw - r, top + bh);
+  g.lineTo(x + r, top + bh); g.quadraticCurveTo(x, top + bh, x, top + bh - r);
+  g.lineTo(x, top + r); g.quadraticCurveTo(x, top, x + r, top); g.closePath(); g.fill();
+  g.fillStyle = "#fff"; g.textAlign = "center"; g.textBaseline = "middle";
+  lines.forEach((l, i) => g.fillText(l, OUT_W / 2, top + pad + lh * i + lh / 2));
+  return c;
+}
+
+async function decodeAudio(blob) {
+  const buf = await blob.arrayBuffer();
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const audio = await ac.decodeAudioData(buf);
+  await ac.close();
+  return audio;
+}
+
+function pickAudioCodec() {
+  const tries = ["mp4a.40.2", "opus"];
+  for (const codec of tries) {
+    try {
+      const s = AudioEncoder.isConfigSupported({ codec, sampleRate: 48000, numberOfChannels: 1, bitrate: 96000 });
+      if (s && s.supported) return codec;
+    } catch (e) {}
+  }
+  return null;
+}
+
+
+function drawAt(g, img, cap, p) {
+  const z = 1.0 + 0.09 * p;
+  const iw = img.width, ih = img.height;
+  const scale = Math.max((OUT_W * z) / iw, (OUT_H * z) / ih);
+  const w = iw * scale, h = ih * scale;
+  g.fillStyle = "#111"; g.fillRect(0, 0, OUT_W, OUT_H);
+  g.drawImage(img, (OUT_W - w) / 2, (OUT_H - h) / 2, w, h);
+  if (cap) g.drawImage(cap, 0, 0);
+}
+
+function finishBlob(blob, ext, note) {
+  const url = URL.createObjectURL(blob);
+  const v = $("out"); v.src = url; v.style.display = "block";
+  const dl = $("dl"); dl.href = url; dl.download = "studio." + ext; dl.style.display = "block";
+  $("bar").style.width = "100%";
+  return url;
+}
+
+// Fallback for browsers with no AudioEncoder: record the canvas with sound in real time.
+async function renderRealtime(img, audio, dur, cap) {
+  const status = $("status"), bar = $("bar");
+  status.textContent = "بنسجّل الفيديو مع الصوت في الوقت الحقيقي...";
+  const canvas = document.createElement("canvas");
+  canvas.width = OUT_W; canvas.height = OUT_H;
+  const g = canvas.getContext("2d");
+  const stream = canvas.captureStream(FPS);
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const dest = ac.createMediaStreamDestination();
+  const src = ac.createBufferSource();
+  src.buffer = audio; src.connect(dest);
+  dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const mime = (window.MediaRecorder && MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus"))
+    ? "video/webm;codecs=vp8,opus" : "video/webm";
+  const mr = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 900000 });
+  const parts = [];
+  mr.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+  const stopped = new Promise(r => { mr.onstop = r; });
+  const t0 = performance.now();
+  mr.start(200);
+  await ac.resume();
+  src.start();
+  await new Promise(resolve => {
+    const iv = setInterval(() => {
+      const t = (performance.now() - t0) / 1000;
+      drawAt(g, img, cap, Math.min(t / dur, 1));
+      bar.style.width = Math.round(Math.min(t / dur, 1) * 92) + "%";
+      status.textContent = "بيسجّل... " + Math.round(Math.min(t / dur, 1) * 100) + "%";
+      if (t >= dur) { clearInterval(iv); resolve(); }
+    }, Math.round(1000 / FPS));
+  });
+  mr.stop();
+  await stopped;
+  try { src.stop(); } catch (e) {}
+  await ac.close();
+  const blob = new Blob(parts, { type: mime });
+  finishBlob(blob, "webm");
+  status.textContent = "خلص ✔ " + (blob.size / 1048576).toFixed(1) + " ميجا (webm بصوت، لأن المتصفح مش بيدعم MP4 مباشرة)";
+}
+
+async function render() {
+  const status = $("status"), bar = $("bar"), barWrap = $("barWrap");
+  if (!audioBlob) { status.innerHTML = '<span class="err">لسه مفيش صوت. سجّل أو ارفع ملف الأول.</span>'; return; }
+  if (typeof VideoEncoder === "undefined" || typeof Mp4Muxer === "undefined") {
+    status.innerHTML = '<span class="err">المتصفح ده مش بيدعم تركيب الفيديو من غير سيرفر. جرّب تحديث Chrome.</span>'; return;
+  }
+  $("go").disabled = true; barWrap.style.display = "block"; bar.style.width = "0%";
+  const t0 = performance.now();
+  try {
+    status.textContent = "بنجهّز الصوت...";
+    const audio = await decodeAudio(audioBlob);
+    const dur = Math.min(audio.duration, MAX_SECONDS);
+    const src = uploadedUrl || ("char_" + chosen + ".jpg");
+    const img = await loadImage(src);
+    const cap = captionCanvas($("caption").value);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = OUT_W; canvas.height = OUT_H;
+    const g = canvas.getContext("2d");
+
+    const audioCodec = pickAudioCodec();
+    if (!audioCodec) { await renderRealtime(img, audio, dur, cap); return; }
+    const muxer = new Mp4Muxer.Muxer({
+      target: new Mp4Muxer.ArrayBufferTarget(),
+      video: { codec: "avc", width: OUT_W, height: OUT_H },
+      audio: audioCodec ? { codec: audioCodec === "opus" ? "opus" : "aac", numberOfChannels: 1, sampleRate: 48000 } : undefined,
+      fastStart: "in-memory"
+    });
+
+    const venc = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: e => { throw e; }
+    });
+    venc.configure({ codec: "avc1.42001f", width: OUT_W, height: OUT_H, bitrate: 900000, framerate: FPS });
+
+    let aenc = null;
+    if (audioCodec) {
+      aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: e => { throw e; } });
+      aenc.configure({ codec: audioCodec, sampleRate: 48000, numberOfChannels: 1, bitrate: 96000 });
+    }
+
+    // --- video frames ---
+    const total = Math.max(1, Math.round(dur * FPS));
+    for (let i = 0; i < total; i++) {
+      const p = i / (total - 1 || 1);
+      drawAt(g, img, cap, p);
+      const frame = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      venc.encode(frame, { keyFrame: i % (FPS * 2) === 0 });
+      frame.close();
+      if (venc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 4));
+      if (i % 6 === 0) {
+        bar.style.width = Math.round((i / total) * 80) + "%";
+        status.textContent = "بيرسم الفيديو... " + Math.round((i / total) * 100) + "%";
+        await new Promise(r => setTimeout(r, 0));
+      }
+    }
+    await venc.flush();
+    venc.close();
+
+    // --- audio chunks (mono, 48k) ---
+    if (aenc) {
+      status.textContent = "بيضيف الصوت...";
+      const srcRate = audio.sampleRate;
+      const ch0 = audio.getChannelData(0);
+      const ch1 = audio.numberOfChannels > 1 ? audio.getChannelData(1) : null;
+      const mono = new Float32Array(ch0.length);
+      for (let i = 0; i < ch0.length; i++) mono[i] = ch1 ? (ch0[i] + ch1[i]) / 2 : ch0[i];
+      // linear resample to 48k
+      const outRate = 48000, ratio = srcRate / outRate;
+      const outLen = Math.floor(dur * outRate);
+      const rs = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * ratio, idx = Math.floor(pos), frac = pos - idx;
+        const a = mono[idx] || 0, b = mono[idx + 1] || a;
+        rs[i] = a + (b - a) * frac;
+      }
+      const CH = 1024;
+      for (let off = 0; off < rs.length; off += CH) {
+        const n = Math.min(CH, rs.length - off);
+        const data = new Float32Array(n);
+        data.set(rs.subarray(off, off + n));
+        const ad = new AudioData({
+          format: "f32-planar", sampleRate: outRate, numberOfFrames: n, numberOfChannels: 1,
+          timestamp: Math.round(off * 1e6 / outRate), data
+        });
+        aenc.encode(ad);
+        ad.close();
+        if (aenc.encodeQueueSize > 20) await new Promise(r => setTimeout(r, 2));
+      }
+      await aenc.flush();
+      aenc.close();
+    }
+
+    bar.style.width = "95%";
+    status.textContent = "بيقفل الملف...";
+    muxer.finalize();
+    const blob = new Blob([muxer.target.buffer], { type: "video/mp4" });
+    const url = URL.createObjectURL(blob);
+    const v = $("out"); v.src = url; v.style.display = "block";
+    const dl = $("dl"); dl.href = url; dl.download = "studio.mp4"; dl.style.display = "block";
+    bar.style.width = "100%";
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    status.textContent = "خلص ✔ " + (blob.size / 1048576).toFixed(1) + " ميجا في " + secs + " ثانية" + (audioCodec ? "" : " (من غير صوت: المتصفح مش بيدعم ترميز الصوت)");
+  } catch (err) {
+    status.innerHTML = '<span class="err">حصلت مشكلة: ' + (err && err.message ? err.message : err) + "</span>";
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+$("go").onclick = render;
+</script>
+</body>
+</html>
